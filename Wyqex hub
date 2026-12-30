@@ -1,0 +1,615 @@
+-- Wydex Car Hub (Aimbot + ESP + Roadster Fly Level Flight + Soft Suspension + Pin + FPS/Ping, No Flip)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Stats = game:GetService("Stats")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then return end
+
+local function getUiParent()
+	local ok1, ui = pcall(function()
+		return (type(gethui) == "function") and gethui() or nil
+	end)
+	if ok1 and typeof(ui) == "Instance" then
+		return ui
+	end
+	local ok2, cg = pcall(function()
+		return game:GetService("CoreGui")
+	end)
+	if ok2 and typeof(cg) == "Instance" then
+		local testOk = pcall(function()
+			local f = Instance.new("Folder")
+			f.Parent = cg
+			f:Destroy()
+		end)
+		if testOk then return cg end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local parentGui = getUiParent()
+local oldGui = parentGui:FindFirstChild("WydexCarHub")
+if oldGui then pcall(function() oldGui:Destroy() end) end
+
+local Config = {
+	CarControlEnabled = true,
+	CarHudEnabled = true,
+	CarHudEditMode = false,
+	CarHudPositions = {},
+	CarSpeedEnabled = false,
+	CarMaxSpeed = 110,
+	CarBoost = 1.25,
+
+	CarFlyEnabled = false,
+	CarFlySpeed = 160,
+
+	SuspensionEnabled = true,
+	SuspensionHeight = 3.2,
+	SuspensionStiffness = 0.28,
+	SuspensionDamping = 0.32,
+
+	DriftEnabled = false,
+	DriftSlide = 0.42,
+	DriftSpin = 1.35,
+
+	TireSmokeEnabled = false,
+	TireSmokeColor = Color3.fromRGB(235, 240, 245),
+	TireSmokeSize = 2.6,
+	TireSmokeDensity = 18,
+
+	FlyEnabled = false,
+	FlySpeed = 55,
+	NoclipEnabled = false,
+
+	-- Aimbot settings
+	AimbotEnabled = false,
+	AimbotShowFov = true,
+	AimbotTeamCheck = true,
+	AimbotHeadPart = true,
+	AimbotFov = 140,
+	AimbotSmoothness = 0.22,
+
+	-- ESP settings
+	EspEnabled = false,
+	EspBoxes = true,
+	EspNames = true,
+	EspDistance = true,
+	EspTeamCheck = true,
+
+	FpsPingPill = true,
+	QuickChips = true,
+	PinnedHudKeys = {},
+
+	MenuRgbBorder = true,
+}
+
+local Connections = {}
+local function trackConn(c)
+	if c then table.insert(Connections, c) end
+	return c
+end
+
+local Runtime = {
+	Unloaded = false,
+	SavedSeatData = {},
+	SmokeParts = {},
+	ThrusterParts = {},
+	FlyVel = nil,
+	EspObjects = {},
+}
+
+local CONFIG_FILE = "WydexCarHub_config.json"
+local store = (function()
+	local ok, g = pcall(function() return getgenv and getgenv() end)
+	return (ok and type(g) == "table") and g or shared
+end)()
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "WydexCarHub"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.DisplayOrder = 2147483647
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = parentGui
+
+local OverlayLayer = Instance.new("Frame")
+OverlayLayer.Name = "OverlayLayer"
+OverlayLayer.Size = UDim2.fromScale(1, 1)
+OverlayLayer.BackgroundTransparency = 1
+OverlayLayer.Active = false
+OverlayLayer.ZIndex = 20
+OverlayLayer.Parent = ScreenGui
+
+-- Optional FOV circle (Drawing API if available, with UI fallback)
+local FovDrawing = nil
+pcall(function()
+	if type(Drawing) == "table" and type(Drawing.new) == "function" then
+		local circle = Drawing.new("Circle")
+		circle.Thickness = 1.5
+		circle.NumSides = 64
+		circle.Filled = false
+		circle.Color = Color3.fromRGB(110, 235, 195)
+		circle.Transparency = 0.75
+		circle.Visible = false
+		FovDrawing = circle
+	end
+end)
+
+local StatsPill = Instance.new("TextLabel")
+StatsPill.Size = UDim2.new(0, 152, 0, 26)
+StatsPill.Position = UDim2.new(0.5, -76, 0, 10)
+StatsPill.BackgroundColor3 = Color3.fromRGB(22, 26, 32)
+StatsPill.BackgroundTransparency = 0.2
+StatsPill.Text = "FPS: -- | --ms"
+StatsPill.TextColor3 = Color3.fromRGB(235, 245, 242)
+StatsPill.Font = Enum.Font.GothamBold
+StatsPill.TextSize = 11
+StatsPill.ZIndex = 40
+StatsPill.Parent = OverlayLayer
+Instance.new("UICorner", StatsPill).CornerRadius = UDim.new(1, 0)
+
+local ChipsBar = Instance.new("Frame")
+ChipsBar.Size = UDim2.new(0, 148, 0, 28)
+ChipsBar.Position = UDim2.new(0.5, -74, 0, 42)
+ChipsBar.BackgroundTransparency = 1
+ChipsBar.Active = false
+ChipsBar.ZIndex = 40
+ChipsBar.Parent = OverlayLayer
+
+local ToggleRegistry = {}
+local PinnedButtons = {}
+
+local PinnedHudLayer = Instance.new("Frame")
+PinnedHudLayer.Name = "WydexPinnedHud"
+PinnedHudLayer.Size = UDim2.new(0, 165, 0, 300)
+PinnedHudLayer.Position = UDim2.new(1, -179, 0.5, -150)
+PinnedHudLayer.BackgroundTransparency = 1
+PinnedHudLayer.Active = false
+PinnedHudLayer.Visible = false
+PinnedHudLayer.ZIndex = 60
+PinnedHudLayer.Parent = ScreenGui
+local pinnedLayout = Instance.new("UIListLayout", PinnedHudLayer)
+pinnedLayout.Padding = UDim.new(0, 6)
+
+local function rebuildPinnedHud()
+	for k, btn in pairs(PinnedButtons) do
+		if btn then pcall(function() btn:Destroy() end) end
+		PinnedButtons[k] = nil
+	end
+	if type(Config.PinnedHudKeys) ~= "table" then Config.PinnedHudKeys = {} end
+	for _, key in ipairs(Config.PinnedHudKeys) do
+		local reg = ToggleRegistry[key]
+		if reg then
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(1, 0, 0, 32)
+			b.BackgroundColor3 = Config[key] and Color3.fromRGB(62, 148, 118) or Color3.fromRGB(38, 44, 52)
+			b.Text = reg.label .. (Config[key] and " [ON]" or " [OFF]")
+			b.TextColor3 = Color3.new(1, 1, 1)
+			b.Font = Enum.Font.GothamBold
+			b.TextSize = 11
+			b.ZIndex = 120
+			b.Parent = PinnedHudLayer
+			Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+			b.MouseButton1Click:Connect(function()
+				local nv = not Config[key]
+				reg.sync(nv)
+				if reg.callback then pcall(reg.callback, nv) end
+			end)
+			PinnedButtons[key] = b
+		end
+	end
+	PinnedHudLayer.Visible = (#Config.PinnedHudKeys > 0) and not Runtime.Unloaded
+end
+
+local function togglePinKey(key)
+	for i, k in ipairs(Config.PinnedHudKeys) do
+		if k == key then
+			table.remove(Config.PinnedHudKeys, i)
+			rebuildPinnedHud()
+			return
+		end
+	end
+	table.insert(Config.PinnedHudKeys, key)
+	rebuildPinnedHud()
+end
+
+local function makeChip(text, xOffset, key)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 70, 1, 0)
+	b.Position = UDim2.new(0, xOffset, 0, 0)
+	b.BackgroundColor3 = Color3.fromRGB(45, 52, 60)
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.ZIndex = 41
+	b.Parent = ChipsBar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	b.MouseButton1Click:Connect(function()
+		local nv = not Config[key]
+		local reg = ToggleRegistry[key]
+		if reg then
+			reg.sync(nv)
+			if reg.callback then pcall(reg.callback, nv) end
+		else
+			Config[key] = nv
+		end
+	end)
+	return b
+end
+
+local chipFly = makeChip("FLY", 0, "FlyEnabled")
+local chipClip = makeChip("CLIP", 78, "NoclipEnabled")
+
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ToggleBtn"
+ToggleBtn.Size = UDim2.new(0, 122, 0, 36)
+ToggleBtn.Position = UDim2.new(0, 14, 0.5, -18)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 34)
+ToggleBtn.Text = "CAR HUB"
+ToggleBtn.TextColor3 = Color3.fromRGB(240, 250, 248)
+ToggleBtn.Font = Enum.Font.GothamBold
+ToggleBtn.TextSize = 12
+ToggleBtn.Active = true
+ToggleBtn.ZIndex = 500
+ToggleBtn.Parent = ScreenGui
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 8)
+local ToggleGrad = Instance.new("UIGradient", ToggleBtn)
+ToggleGrad.Color = ColorSequence.new(Color3.fromRGB(65, 210, 165), Color3.fromRGB(255, 70, 180))
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.new(0, 360, 0, 380)
+Main.Position = UDim2.new(0.5, -180, 0.5, -190)
+Main.BackgroundColor3 = Color3.fromRGB(20, 23, 28)
+Main.BackgroundTransparency = 0.08
+Main.ClipsDescendants = true
+Main.Active = true
+Main.Visible = false
+Main.ZIndex = 300
+Main.Parent = ScreenGui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+local MainGrad = Instance.new("UIGradient", Main)
+MainGrad.Color = ColorSequence.new(Color3.fromRGB(65, 210, 165), Color3.fromRGB(255, 70, 180))
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 34)
+TopBar.BackgroundColor3 = Color3.fromRGB(27, 31, 38)
+TopBar.BorderSizePixel = 0
+TopBar.ZIndex = 305
+TopBar.Parent = Main
+
+local TitleLbl = Instance.new("TextLabel")
+TitleLbl.Size = UDim2.new(1, -80, 1, 0)
+TitleLbl.Position = UDim2.new(0, 12, 0, 0)
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Text = "WYDEX CAR HUB"
+TitleLbl.TextColor3 = Color3.fromRGB(240, 246, 250)
+TitleLbl.Font = Enum.Font.GothamBold
+TitleLbl.TextSize = 13
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+TitleLbl.ZIndex = 306
+TitleLbl.Parent = TopBar
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 28, 0, 24)
+CloseBtn.Position = UDim2.new(1, -34, 0, 5)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(68, 36, 42)
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.new(1, 1, 1)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 12
+CloseBtn.ZIndex = 307
+CloseBtn.Parent = TopBar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+local function toggleMainMenu()
+	Main.Visible = not Main.Visible
+end
+
+local function attachDrag(frame, handle, threshold, onDragEnd)
+	local dragging = false
+	local moved = false
+	local startPos, startInput, activeInput = nil, nil, nil
+	local thresh = threshold or 6
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			activeInput = input
+			startPos = frame.Position
+			startInput = input.Position
+		end
+	end)
+
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if not dragging or input ~= activeInput then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local delta = input.Position - startInput
+		if delta.Magnitude >= thresh then moved = true end
+		if moved then
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end))
+
+	trackConn(UserInputService.InputEnded:Connect(function(input)
+		if dragging and input == activeInput then
+			local wasMoved = moved
+			dragging = false
+			activeInput = nil
+			if wasMoved and onDragEnd then pcall(onDragEnd) end
+			if frame == ToggleBtn and not wasMoved then
+				toggleMainMenu()
+			end
+		end
+	end))
+end
+
+attachDrag(Main, TopBar, 2)
+attachDrag(ToggleBtn, ToggleBtn, 12)
+
+CloseBtn.MouseButton1Click:Connect(function() Main.Visible = false end)
+trackConn(UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then toggleMainMenu() end
+end))
+
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size = UDim2.new(1, -12, 1, -44)
+Scroll.Position = UDim2.new(0, 6, 0, 40)
+Scroll.BackgroundTransparency = 1
+Scroll.ScrollBarThickness = 4
+Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+Scroll.CanvasSize = UDim2.fromOffset(0, 0)
+Scroll.ZIndex = 305
+Scroll.Parent = Main
+local listLayout = Instance.new("UIListLayout", Scroll)
+listLayout.Padding = UDim.new(0, 6)
+local listPad = Instance.new("UIPadding", Scroll)
+listPad.PaddingBottom = UDim.new(0, 12)
+
+local function addSection(text)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, 0, 0, 20)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.TextColor3 = Color3.fromRGB(145, 225, 198)
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 11
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.ZIndex = 306
+	l.Parent = Scroll
+end
+
+local function addButton(text, cb)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 30)
+	b.BackgroundColor3 = Color3.fromRGB(42, 49, 58)
+	b.Text = text
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.ZIndex = 306
+	b.Parent = Scroll
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	b.MouseButton1Click:Connect(cb)
+	return b
+end
+
+local function addToggle(label, key, cb)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 30)
+	row.BackgroundTransparency = 1
+	row.Active = false
+	row.ZIndex = 306
+	row.Parent = Scroll
+
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -36, 1, 0)
+	b.BackgroundColor3 = Config[key] and Color3.fromRGB(62, 148, 118) or Color3.fromRGB(38, 44, 52)
+	b.Text = label .. (Config[key] and " [ON]" or " [OFF]")
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.TextXAlignment = Enum.TextXAlignment.Left
+	b.ZIndex = 307
+	b.Parent = row
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	local pad = Instance.new("UIPadding", b)
+	pad.PaddingLeft = UDim.new(0, 8)
+
+	local pin = Instance.new("TextButton")
+	pin.Size = UDim2.new(0, 32, 1, 0)
+	pin.Position = UDim2.new(1, -32, 0, 0)
+	pin.BackgroundColor3 = Color3.fromRGB(54, 62, 74)
+	pin.Text = "+"
+	pin.TextColor3 = Color3.new(1, 1, 1)
+	pin.Font = Enum.Font.GothamBold
+	pin.TextSize = 14
+	pin.ZIndex = 308
+	pin.Parent = row
+	Instance.new("UICorner", pin).CornerRadius = UDim.new(0, 6)
+
+	local function syncPinVisual()
+		local pinned = type(Config.PinnedHudKeys) == "table" and (table.find(Config.PinnedHudKeys, key) ~= nil)
+		pin.BackgroundColor3 = pinned and Color3.fromRGB(220, 165, 55) or Color3.fromRGB(54, 62, 74)
+		pin.Text = pinned and "✓" or "+"
+	end
+	syncPinVisual()
+
+	pin.MouseButton1Click:Connect(function()
+		togglePinKey(key)
+		syncPinVisual()
+	end)
+
+	local function sync(v)
+		Config[key] = v
+		b.Text = label .. (v and " [ON]" or " [OFF]")
+		b.BackgroundColor3 = v and Color3.fromRGB(62, 148, 118) or Color3.fromRGB(38, 44, 52)
+		local pb = PinnedButtons[key]
+		if pb then
+			pb.Text = label .. (v and " [ON]" or " [OFF]")
+			pb.BackgroundColor3 = v and Color3.fromRGB(62, 148, 118) or Color3.fromRGB(38, 44, 52)
+		end
+		syncPinVisual()
+	end
+	ToggleRegistry[key] = { sync = sync, label = label, callback = cb, syncPin = syncPinVisual }
+	b.MouseButton1Click:Connect(function()
+		local nv = not Config[key]
+		sync(nv)
+		if cb then pcall(cb, nv) end
+	end)
+	return b
+end
+
+local function addSlider(label, minV, maxV, initV, dec, cb)
+	local val = math.clamp(initV or minV, minV, maxV)
+	local step = (dec and dec > 0) and (1 / (10 ^ dec)) or 1
+	local box = Instance.new("Frame")
+	box.Size = UDim2.new(1, 0, 0, 44)
+	box.BackgroundColor3 = Color3.fromRGB(34, 39, 46)
+	box.Active = false
+	box.ZIndex = 306
+	box.Parent = Scroll
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+
+	local fmt = (dec and dec > 0) and ("%." .. tostring(dec) .. "f") or "%.0f"
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -68, 0, 18)
+	lbl.Position = UDim2.new(0, 8, 0, 2)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = string.format("%s: " .. fmt, label, val)
+	lbl.TextColor3 = Color3.fromRGB(230, 238, 244)
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.ZIndex = 307
+	lbl.Parent = box
+
+	local btnMinus = Instance.new("TextButton")
+	btnMinus.Size = UDim2.new(0, 26, 0, 18)
+	btnMinus.Position = UDim2.new(1, -60, 0, 3)
+	btnMinus.BackgroundColor3 = Color3.fromRGB(52, 60, 70)
+	btnMinus.Text = "-"
+	btnMinus.TextColor3 = Color3.new(1, 1, 1)
+	btnMinus.Font = Enum.Font.GothamBold
+	btnMinus.TextSize = 13
+	btnMinus.ZIndex = 308
+	btnMinus.Parent = box
+	Instance.new("UICorner", btnMinus).CornerRadius = UDim.new(0, 4)
+
+	local btnPlus = Instance.new("TextButton")
+	btnPlus.Size = UDim2.new(0, 26, 0, 18)
+	btnPlus.Position = UDim2.new(1, -30, 0, 3)
+	btnPlus.BackgroundColor3 = Color3.fromRGB(52, 60, 70)
+	btnPlus.Text = "+"
+	btnPlus.TextColor3 = Color3.new(1, 1, 1)
+	btnPlus.Font = Enum.Font.GothamBold
+	btnPlus.TextSize = 13
+	btnPlus.ZIndex = 308
+	btnPlus.Parent = box
+	Instance.new("UICorner", btnPlus).CornerRadius = UDim.new(0, 4)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(1, -16, 0, 8)
+	bar.Position = UDim2.new(0, 8, 0, 28)
+	bar.BackgroundColor3 = Color3.fromRGB(55, 62, 72)
+	bar.BorderSizePixel = 0
+	bar.ZIndex = 307
+	bar.Parent = box
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale((val - minV) / math.max(maxV - minV, 1e-6), 1)
+	fill.BackgroundColor3 = Color3.fromRGB(72, 185, 138)
+	fill.BorderSizePixel = 0
+	fill.Active = false
+	fill.ZIndex = 308
+	fill.Parent = bar
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local function setValue(nv)
+		nv = math.clamp(nv, minV, maxV)
+		if dec and dec > 0 then local m = 10 ^ dec; nv = math.floor(nv * m + 0.5) / m else nv = math.floor(nv + 0.5) end
+		val = nv
+		fill.Size = UDim2.fromScale((val - minV) / math.max(maxV - minV, 1e-6), 1)
+		lbl.Text = string.format("%s: " .. fmt, label, val)
+		if cb then pcall(cb, val) end
+	end
+
+	btnMinus.MouseButton1Click:Connect(function() setValue(val - step) end)
+	btnPlus.MouseButton1Click:Connect(function() setValue(val + step) end)
+
+	local sliderDragInput = nil
+	local function applyPos(x)
+		local r = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		setValue(minV + (maxV - minV) * r)
+	end
+	bar.InputBegan:Connect(function(i)
+		if sliderDragInput then return end
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			sliderDragInput = i
+			applyPos(i.Position.X)
+		end
+	end)
+	trackConn(UserInputService.InputChanged:Connect(function(i)
+		if not sliderDragInput then return end
+		if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+			if sliderDragInput.UserInputType == Enum.UserInputType.Touch and i ~= sliderDragInput then return end
+			applyPos(i.Position.X)
+		end
+	end))
+	trackConn(UserInputService.InputEnded:Connect(function(i)
+		if i == sliderDragInput then sliderDragInput = nil end
+	end))
+	trackConn(UserInputService.WindowFocusReleased:Connect(function() sliderDragInput = nil end))
+	return box
+end
+
+addSection("HUD & Movement")
+addToggle("FPS / Ping Pill", "FpsPingPill")
+addToggle("Quick Toggle Chips", "QuickChips")
+addToggle("Fly", "FlyEnabled")
+addSlider("Fly Speed", 15, 160, Config.FlySpeed, 0, function(v) Config.FlySpeed = v end)
+addToggle("Noclip", "NoclipEnabled")
+
+addSection("Aimbot")
+addToggle("Aimbot (Hold RMB)", "AimbotEnabled")
+addToggle("Aimbot FOV Circle", "AimbotShowFov")
+addToggle("Aimbot Team Check", "AimbotTeamCheck")
+addToggle("Aimbot Target Head", "AimbotHeadPart")
+addSlider("Aimbot FOV", 30, 420, Config.AimbotFov, 0, function(v) Config.AimbotFov = v end)
+addSlider("Aimbot Smoothness", 0.05, 1.0, Config.AimbotSmoothness, 2, function(v) Config.AimbotSmoothness = v end)
+
+addSection("ESP")
+addToggle("ESP Master", "EspEnabled")
+addToggle("ESP Boxes (Highlight)", "EspBoxes")
+addToggle("ESP Names", "EspNames")
+addToggle("ESP Distance", "EspDistance")
+addToggle("ESP Team Check", "EspTeamCheck")
+
+addSection("Vehicle Control & Speed")
+addToggle("Normal Car Controls", "CarControlEnabled")
+addToggle("Car HUD Buttons", "CarHudEnabled")
+addToggle("Drag Car HUD Mode", "CarHudEditMode")
+addToggle("Car Speed", "CarSpeedEnabled")
+addSlider("Car Max Speed", 20, 1000, Config.CarMaxSpeed, 0, function(v) Config.CarMaxSpeed = v end)
+addSlider("Car Boost", 0.5, 2.5, Config.CarBoost, 2, function(v) Config.CarBoost = v end)
+addToggle("Car Fly (Roadster)", "CarFlyEnabled")
+addSlider("Car Fly Speed", 30, 450, Config.CarFlySpeed, 0, function(v) Config.CarFlySpeed = v end)
+
+addSection("Suspension Physics")
+addToggle("Suspension Physics", "SuspensionEnabled")
+addSlider("Ride Height", 1.5, 6.0, Config.SuspensionHeight, 1, function(v) Config.SuspensionHeight = v end)
+addSlider("Suspension Stiffness", 0.1, 1.0, Config.SuspensionStiffness, 2, function(v) Config.SuspensionStiffness = v end)
+addSlider("Suspension Damping", 0.1, 1.0, Config.SuspensionDamping, 2, function(v) Config.SuspensionDamping = v end)
+
+addSection("Drift & Tire Smoke")
+addToggle("Drift Mode (Space Handbrake)", "DriftEnabled")
+addSlider("Drift Slide", 0.05, 0.95, Config.DriftSlide, 2, function(v) Config.DriftSlide = v end)
+addSlider("Drift Spin", 0.5, 2.5, Config.DriftSpin, 2, function(v) Config.DriftSpin = v end)
+addToggle("Tire Smoke", "TireSmokeEnabled")
+addSlider
